@@ -59,9 +59,11 @@ def filter_by_lcoe(data: dict, threshold: float) -> dict:
 def share_land(pv: dict, wind: dict) -> None:
     """Resolve land sharing between open-field PV and onshore wind, in place.
 
-    Logic: technologies can share land. If both are present in a pixel, only
-    the larger land footprint is counted; the smaller one is set to zero.
-    Ties go to PV, the same as the previous implementation.
+    Logic: technologies can share land. If both are present in a pixel, the
+    tech with the lower LCOE (which comes first on the LCOE-sorted curve)
+    keeps its full land footprint, and the other tech only counts the extra
+    land it needs on top of that: max(area_other - area_first, 0). The total
+    land per pixel is still max(area_pv, area_wind). LCOE ties go to PV.
     """
     # pixel_id = row * width + col on each tech's own raster (quantity_cost.py).
     # Equal ids mean the same location only if both rasters share the same grid
@@ -89,10 +91,17 @@ def share_land(pv: dict, wind: dict) -> None:
     i_wind = pos[i_pv]  # matching wind positions
     del pos
 
-    pv_larger = pv["area"][i_pv] >= wind["area"][i_wind]
-    # Where PV uses more (or equal) land, wind's footprint is not counted, and vice versa
-    wind["area"][i_wind[pv_larger]] = 0
-    pv["area"][i_pv[~pv_larger]] = 0
+    pv_area = pv["area"][i_pv]
+    wind_area = wind["area"][i_wind]
+    # The cheaper tech appears first on the LCOE-sorted curve and claims its
+    # full footprint; the other only claims the extra land it needs on top.
+    pv_first = pv["lcoe"][i_pv] <= wind["lcoe"][i_wind]  # ties -> PV first
+    wind["area"][i_wind[pv_first]] = np.maximum(
+        wind_area[pv_first] - pv_area[pv_first], 0
+    )
+    pv["area"][i_pv[~pv_first]] = np.maximum(
+        pv_area[~pv_first] - wind_area[~pv_first], 0
+    )
 
 
 def synthesise_cost_land(quantity_cost_techs, curve_data):
